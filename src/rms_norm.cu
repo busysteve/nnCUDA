@@ -1,5 +1,6 @@
 #include "nn/layers/rms_norm.hpp"
 
+#include "activate.hpp"
 #include "check.hpp"
 #include "context_impl.hpp"
 #include "ensure.hpp"
@@ -119,9 +120,20 @@ void RMSNorm::zero_grad() { grad_weight_.zero(); }
 const Tensor& RMSNorm::forward(const Tensor& input) {
   const int rows = normalized_rows(input, normalized_shape_);
   const std::vector<int>& shape = input.shape();
-  ensure_tensor(cache_x_, *ctx_, shape);
-  ensure_tensor(output_, *ctx_, shape);
+  ensure_activation(cache_x_, *ctx_, shape);
+  ensure_activation(output_, *ctx_, shape);
   ensure_tensor(inv_rms_, *ctx_, std::vector<int>{rows});
+  if (output_->dtype() == DType::BFloat16) {
+    arena_reset(*ctx_);
+    float* x = stage_f32(*ctx_, input);
+    float* y = arena_f32(*ctx_, output_->numel());
+    rms_norm_forward_kernel<<<rows, kThreads, 0, stream_of(*ctx_)>>>(
+        y, inv_rms_->data(), x, weight_.data(), normalized_shape_, eps_);
+    check_cuda(cudaGetLastError(), "rms_norm_forward");
+    keep_f32(*ctx_, *cache_x_, x);
+    keep_f32(*ctx_, *output_, y);
+    return *output_;
+  }
   cache_x_->copy_from(input);
   rms_norm_forward_kernel<<<rows, kThreads, 0, stream_of(*ctx_)>>>(
       output_->data(), inv_rms_->data(), cache_x_->data(), weight_.data(), normalized_shape_, eps_);
@@ -134,8 +146,22 @@ const Tensor& RMSNorm::backward(const Tensor& grad_output) {
     throw Error("RMSNorm backward shape");
   }
   const int rows = static_cast<int>(inv_rms_->numel());
-  ensure_tensor(grad_input_, *ctx_, cache_x_->shape());
+  ensure_activation(grad_input_, *ctx_, cache_x_->shape());
   cudaStream_t stream = stream_of(*ctx_);
+  if (grad_input_->dtype() == DType::BFloat16) {
+    arena_reset(*ctx_);
+    float* x = stage_f32(*ctx_, *cache_x_);
+    float* dy = stage_f32(*ctx_, grad_output);
+    float* dx = arena_f32(*ctx_, cache_x_->numel());
+    rms_norm_backward_input_kernel<<<rows, kThreads, 0, stream>>>(
+        dx, dy, x, inv_rms_->data(), weight_.data(), normalized_shape_);
+    check_cuda(cudaGetLastError(), "rms_norm_backward_input");
+    rms_norm_param_grad_kernel<<<normalized_shape_, kThreads, 0, stream>>>(
+        dy, x, inv_rms_->data(), grad_weight_.data(), rows, normalized_shape_);
+    check_cuda(cudaGetLastError(), "rms_norm_backward_param");
+    keep_f32(*ctx_, *grad_input_, dx);
+    return *grad_input_;
+  }
   rms_norm_backward_input_kernel<<<rows, kThreads, 0, stream>>>(
       grad_input_->data(), grad_output.data(), cache_x_->data(), inv_rms_->data(), weight_.data(),
       normalized_shape_);

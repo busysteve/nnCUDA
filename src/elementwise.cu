@@ -2,6 +2,7 @@
 
 #include "check.hpp"
 #include "context_impl.hpp"
+#include "activate.hpp"
 #include "nn/tensor.hpp"
 
 namespace nn {
@@ -170,7 +171,15 @@ void launch_mul(cudaStream_t stream, float* y, const float* a, const float* b, i
 }
 
 void Tensor::scale(float factor) {
-  launch_scale(stream_of(*ctx_), data_, numel_, factor);
+  if (dtype() == DType::Float32) {
+    launch_scale(stream_of(*ctx_), data(), numel_, factor);
+    return;
+  }
+  arena_reset(*ctx_);
+  float* tmp = arena_f32(*ctx_, numel_);
+  cast_bf16_to_f32(*ctx_, tmp, bf16_data(), numel_);
+  launch_scale(stream_of(*ctx_), tmp, numel_, factor);
+  cast_f32_to_bf16(*ctx_, bf16_data(), tmp, numel_);
 }
 
 void launch_gelu(cudaStream_t stream, float* y, const float* x, int64_t n) {

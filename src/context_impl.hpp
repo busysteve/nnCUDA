@@ -6,12 +6,24 @@
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 
+#include <cstdint>
+#include <vector>
+
 namespace nn {
+
+struct ArenaBlock {
+  void* ptr = nullptr;
+  size_t bytes = 0;
+  size_t used = 0;
+};
 
 struct Context::Impl {
   cudaStream_t stream = nullptr;
   cudnnHandle_t cudnn = nullptr;
   cublasHandle_t cublas = nullptr;
+  DType activation = DType::BFloat16;
+  std::vector<ArenaBlock> f32_arena;
+  std::vector<ArenaBlock> bf16_arena;
 };
 
 struct ContextAccess {

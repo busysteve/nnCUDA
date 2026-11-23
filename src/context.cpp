@@ -97,10 +97,19 @@ Context::Context(const std::string& choice) : impl_(std::make_unique<Impl>()) {
 
 Context::~Context() {
   if (!impl_) return;
+  for (const ArenaBlock& block : impl_->f32_arena) cudaFree(block.ptr);
+  for (const ArenaBlock& block : impl_->bf16_arena) cudaFree(block.ptr);
   if (impl_->cublas) cublasDestroy(impl_->cublas);
   if (impl_->cudnn) cudnnDestroy(impl_->cudnn);
   if (impl_->stream) cudaStreamDestroy(impl_->stream);
 }
+
+void Context::set_activation_dtype(DType dtype) {
+  if (dtype != DType::Float32 && dtype != DType::BFloat16) throw Error("dtype");
+  impl_->activation = dtype;
+}
+
+DType Context::activation_dtype() const { return impl_->activation; }
 
 void Context::synchronize() const {
   check_cuda(cudaStreamSynchronize(impl_->stream), "cudaStreamSynchronize");

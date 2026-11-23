@@ -1,5 +1,6 @@
 #include "nn/layers/conv2d.hpp"
 
+#include "activate.hpp"
 #include "context_impl.hpp"
 #include "descriptors.hpp"
 #include "ensure.hpp"
@@ -118,8 +119,8 @@ void Conv2d::prepare(int n, int h, int w) {
       workspace_bytes_ = need;
     }
   }
-  ensure_tensor(output_, *ctx_, {n, out_channels_, ho, wo});
-  ensure_tensor(grad_input_, *ctx_, {n, in_channels_, h, w});
+  ensure_activation(output_, *ctx_, {n, out_channels_, ho, wo});
+  ensure_activation(grad_input_, *ctx_, {n, in_channels_, h, w});
 }
 
 const Tensor& Conv2d::forward(const Tensor& input) {
@@ -128,10 +129,27 @@ const Tensor& Conv2d::forward(const Tensor& input) {
   const int h = input.shape()[2];
   const int w = input.shape()[3];
   prepare(n, h, w);
-  ensure_tensor(cache_x_, *ctx_, input.shape());
-  cache_x_->copy_from(input);
+  ensure_activation(cache_x_, *ctx_, input.shape());
   const float one = 1.f;
   const float zero = 0.f;
+  if (output_->dtype() == DType::BFloat16) {
+    arena_reset(*ctx_);
+    float* x = stage_f32(*ctx_, input);
+    float* y = arena_f32(*ctx_, output_->numel());
+    check_cudnn(cudnnConvolutionForward(cudnn_of(*ctx_), &one, impl_->x_desc.raw, x, impl_->filter.raw,
+                                        weight_.data(), impl_->conv.raw, kFwdAlgo, workspace_,
+                                        workspace_bytes_, &zero, impl_->y_desc.raw, y),
+                "cudnnConvolutionForward");
+    if (bias_) {
+      check_cudnn(cudnnAddTensor(cudnn_of(*ctx_), &one, impl_->bias_desc.raw, bias_->data(), &one,
+                                 impl_->y_desc.raw, y),
+                  "cudnnAddTensor");
+    }
+    keep_f32(*ctx_, *cache_x_, x);
+    keep_f32(*ctx_, *output_, y);
+    return *output_;
+  }
+  cache_x_->copy_from(input);
   check_cudnn(cudnnConvolutionForward(cudnn_of(*ctx_), &one, impl_->x_desc.raw, input.data(),
                                       impl_->filter.raw, weight_.data(), impl_->conv.raw, kFwdAlgo,
                                       workspace_, workspace_bytes_, &zero, impl_->y_desc.raw,
@@ -152,6 +170,28 @@ const Tensor& Conv2d::backward(const Tensor& grad_output) {
   const float one = 1.f;
   const float zero = 0.f;
   cudnnHandle_t handle = cudnn_of(*ctx_);
+  if (grad_input_->dtype() == DType::BFloat16) {
+    arena_reset(*ctx_);
+    float* dy = stage_f32(*ctx_, grad_output);
+    float* x = stage_f32(*ctx_, *cache_x_);
+    float* dx = arena_f32(*ctx_, grad_input_->numel());
+    check_cudnn(cudnnConvolutionBackwardData(handle, &one, impl_->filter.raw, weight_.data(),
+                                             impl_->y_desc.raw, dy, impl_->conv.raw, kBwdDataAlgo,
+                                             workspace_, workspace_bytes_, &zero, impl_->x_desc.raw, dx),
+                "cudnnConvolutionBackwardData");
+    check_cudnn(cudnnConvolutionBackwardFilter(handle, &one, impl_->x_desc.raw, x, impl_->y_desc.raw,
+                                               dy, impl_->conv.raw, kBwdFilterAlgo, workspace_,
+                                               workspace_bytes_, &one, impl_->filter.raw,
+                                               grad_weight_.data()),
+                "cudnnConvolutionBackwardFilter");
+    if (grad_bias_) {
+      check_cudnn(cudnnConvolutionBackwardBias(handle, &one, impl_->y_desc.raw, dy, &one,
+                                               impl_->bias_desc.raw, grad_bias_->data()),
+                  "cudnnConvolutionBackwardBias");
+    }
+    keep_f32(*ctx_, *grad_input_, dx);
+    return *grad_input_;
+  }
   check_cudnn(cudnnConvolutionBackwardData(handle, &one, impl_->filter.raw, weight_.data(),
                                            impl_->y_desc.raw, grad_output.data(), impl_->conv.raw,
                                            kBwdDataAlgo, workspace_, workspace_bytes_, &zero,

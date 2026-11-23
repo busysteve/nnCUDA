@@ -29,6 +29,7 @@ add_library(nn STATIC
   src/context.cpp
   src/error.cpp
   src/tensor.cpp
+  src/activate.cu
   src/index_tensor.cpp
   src/init.cpp
   src/config.cpp
@@ -83,6 +84,7 @@ add_executable(nn_tests
   tests/test_gradients.cpp
   tests/test_checkpoint.cpp
   tests/test_mnist.cpp
+  tests/test_bf16.cpp
   tests/mnist.cpp
 )
 
@@ -94,5 +96,6 @@ add_test(NAME shapes COMMAND nn_tests shapes)
 add_test(NAME grads COMMAND nn_tests grads)
 add_test(NAME ckpt COMMAND nn_tests ckpt)
 add_test(NAME mnist COMMAND nn_tests mnist)
+add_test(NAME bf16 COMMAND nn_tests bf16)
 set_tests_properties(shapes grads ckpt PROPERTIES TIMEOUT 900)
 set_tests_properties(mnist PROPERTIES TIMEOUT 7200)

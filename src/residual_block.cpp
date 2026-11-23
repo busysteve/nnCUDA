@@ -1,5 +1,6 @@
 #include "nn/layers/residual_block.hpp"
 
+#include "activate.hpp"
 #include "context_impl.hpp"
 #include "descriptors.hpp"
 #include "ensure.hpp"
@@ -102,13 +103,23 @@ const Tensor& ResidualBlock::forward(const Tensor& input) {
   const Tensor* skip = &input;
   if (project_) skip = &proj_bn_->forward(proj_->forward(input));
   if (skip->shape() != residual.shape()) throw Error("ResidualBlock skip shape");
-  ensure_tensor(sum_, *ctx_, residual.shape());
-  sum_->copy_from(residual);
-  impl_->desc.set4(residual.shape()[0], residual.shape()[1], residual.shape()[2], residual.shape()[3]);
-  const float one = 1.f;
-  check_cudnn(cudnnAddTensor(cudnn_of(*ctx_), &one, impl_->desc.raw, skip->data(), &one,
-                             impl_->desc.raw, sum_->data()),
-              "cudnnAddTensor");
+  ensure_activation(sum_, *ctx_, residual.shape());
+  if (sum_->dtype() == DType::BFloat16) {
+    arena_reset(*ctx_);
+    float* a = stage_f32(*ctx_, residual);
+    float* b = stage_f32(*ctx_, *skip);
+    float* y = arena_f32(*ctx_, residual.numel());
+    launch_add2(stream_of(*ctx_), y, a, b, residual.numel());
+    keep_f32(*ctx_, *sum_, y);
+  } else {
+    sum_->copy_from(residual);
+    impl_->desc.set4(residual.shape()[0], residual.shape()[1], residual.shape()[2],
+                     residual.shape()[3]);
+    const float one = 1.f;
+    check_cudnn(cudnnAddTensor(cudnn_of(*ctx_), &one, impl_->desc.raw, skip->data(), &one,
+                               impl_->desc.raw, sum_->data()),
+                "cudnnAddTensor");
+  }
   return relu_out_->forward(*sum_);
 }
 
@@ -126,7 +137,16 @@ const Tensor& ResidualBlock::backward(const Tensor& grad_output) {
     g_skip = &proj_->backward(g_proj_bn);
   }
   if (g_main.shape() != g_skip->shape()) throw Error("ResidualBlock grad shape");
-  ensure_tensor(grad_input_, *ctx_, g_main.shape());
+  ensure_activation(grad_input_, *ctx_, g_main.shape());
+  if (grad_input_->dtype() == DType::BFloat16) {
+    arena_reset(*ctx_);
+    float* a = stage_f32(*ctx_, g_main);
+    float* b = stage_f32(*ctx_, *g_skip);
+    float* dx = arena_f32(*ctx_, g_main.numel());
+    launch_add2(stream_of(*ctx_), dx, a, b, g_main.numel());
+    keep_f32(*ctx_, *grad_input_, dx);
+    return *grad_input_;
+  }
   launch_add2(stream_of(*ctx_), grad_input_->data(), g_main.data(), g_skip->data(), g_main.numel());
   return *grad_input_;
 }

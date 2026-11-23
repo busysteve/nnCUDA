@@ -1,5 +1,6 @@
 #include "nn/loss.hpp"
 
+#include "activate.hpp"
 #include "check.hpp"
 #include "context_impl.hpp"
 #include "nn/error.hpp"
@@ -197,7 +198,14 @@ LossResult softmax_cross_entropy(Context& ctx, const Tensor& logits, const Devic
   check_cuda(cudaMalloc(&bad, sizeof(int)), "cudaMalloc");
   cudaStream_t stream = stream_of(ctx);
   check_cuda(cudaMemsetAsync(bad, 0, sizeof(int), stream), "cudaMemsetAsync");
-  softmax_ce_kernel<<<n, 128, 0, stream>>>(logits.data(), labels.data(), result.grad_logits.data(),
+  const float* logits_ptr = nullptr;
+  if (logits.dtype() == DType::BFloat16) {
+    arena_reset(ctx);
+    logits_ptr = stage_f32(ctx, logits);
+  } else {
+    logits_ptr = logits.data();
+  }
+  softmax_ce_kernel<<<n, 128, 0, stream>>>(logits_ptr, labels.data(), result.grad_logits.data(),
                                            per_sample, n, classes, bad);
   check_cuda(cudaGetLastError(), "softmax_cross_entropy");
 
@@ -291,7 +299,14 @@ LossResult sequence_cross_entropy(Context& ctx, const Tensor& logits, const Inde
     cudaFree(counts);
     check_cuda(alloc, "cudaMalloc");
   }
-  sequence_ce_kernel<<<rows, 128, 0, stream>>>(logits.data(), labels.data(), result.grad_logits.data(),
+  const float* logits_ptr = nullptr;
+  if (logits.dtype() == DType::BFloat16) {
+    arena_reset(ctx);
+    logits_ptr = stage_f32(ctx, logits);
+  } else {
+    logits_ptr = logits.data();
+  }
+  sequence_ce_kernel<<<rows, 128, 0, stream>>>(logits_ptr, labels.data(), result.grad_logits.data(),
                                                per_sample, rows, classes, ignore_index, n_valid, bad);
   const cudaError_t launch = cudaGetLastError();
   if (launch != cudaSuccess) {
