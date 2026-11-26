@@ -1,8 +1,8 @@
 # nn
 
-A single-GPU C++17 library that builds and trains multilayer perceptrons, convolutional networks, basic-block ResNets, recurrent networks, and a decoder-only transformer trunk. `ConvResNet` is one network that can include a conv+pool trunk, residual stages, or both. Depth and width come from a config. Each trainable layer implements its own forward and backward pass. The network chains those layers. An MLP selects ReLU, GELU, or SwiGLU between its hidden linear layers. Training uses mean softmax cross-entropy and either SGD with momentum or AdamW. A checkpoint restores parameters, batch-norm state, the train or eval flag, and, when requested, the optimizer, so a new process can evaluate or resume training. `Network::save` writes version 1 for SGD or no optimizer and version 2 for AdamW. `Transformer::save` writes version 1 with no optimizer and version 2 with SGD kind 1.
+A single-GPU C++17 library that builds and trains multilayer perceptrons, convolutional networks, basic-block ResNets, recurrent networks, and a transformer trunk. The trunk is causal unless the config sets bidirectional attention. `ConvResNet` is one network that can include a conv+pool trunk, residual stages, or both. Depth and width come from a config. Each trainable layer implements its own forward and backward pass. The network chains those layers. An MLP selects ReLU, GELU, or SwiGLU between its hidden linear layers. Training uses mean softmax cross-entropy and either SGD with momentum or AdamW. A checkpoint restores parameters, batch-norm state, the train or eval flag, and, when requested, the optimizer, so a new process can evaluate or resume training. `Network::save` writes version 1 for SGD or no optimizer and version 2 for AdamW. `Transformer::save` writes versions 1 through 8. A classic block is version 1 with no optimizer and version 2 with one. A Qwen-style block is version 3 or 4. A bidirectional block or a segment table is version 5 or 6. A projection-bias block is version 7 or 8. The even versions store the optimizer.
 
-The acceptance suite is MNIST. Public headers live under `include/nn/` and do not include CUDA, cuBLAS, or cuDNN headers. The contract shared with [nnCL](https://github.com/busysteve/nnCL) is [docs/api.md](docs/api.md).
+The acceptance suite is MNIST. Public headers live under `include/nn/` and do not include CUDA, cuBLAS, or cuDNN headers. The contract shared with [nnCL](https://github.com/busysteve/nnCL), [nnROCm](https://github.com/busysteve/nnROCm), and [nnArc](https://github.com/busysteve/nnArc) is [docs/api.md](docs/api.md). `nnArc` has no `dtype.hpp`. A checkpoint written here loads in those trees.
 
 ## Requirements
 
@@ -10,7 +10,7 @@ The acceptance suite is MNIST. Public headers live under `include/nn/` and do no
 - CUDA Toolkit (`CUDA::cudart`, `CUDA::cublas`)
 - cuDNN, found as `cudnn.h` and `libcudnn`
 - One CUDA device per `Context`. `Context()` keeps the current device and does not call `cudaSetDevice`. `Context(int device)` calls `cudaSetDevice`. `detect_devices()` lists the visible devices. `select_device("auto")` and `Context("auto")` use the first. `select_device("1")` and `Context("1")` are manual. `device_count()` is the length of that list. An index outside it, or a choice that is neither `auto` nor a decimal index, throws `device`.
-- float32, NCHW, one non-default stream per `Context`
+- float32 parameters, gradients, and checkpoints. Retained activations are bfloat16 unless `Context::set_activation_dtype(Float32)` selects float32. NCHW. One non-default stream per `Context`
 
 Default GPU architecture is `86` (`CMAKE_CUDA_ARCHITECTURES`). Set `CUDNN_ROOT`, or `CUDNN_INCLUDE_DIR` and `CUDNN_LIBRARY`, when cuDNN is not on the default search path.
 
@@ -230,9 +230,9 @@ classDiagram
 
 ## Data layout and numerics
 
-- Storage is dense float32, little-endian on the host.
-- Rank-2 shape is `(N, F)`, row-major. Rank-4 shape is `(N, C, H, W)`, NCHW.
-- Rank is 1, 2, or 4. Every dimension is at least 1. The element count must fit in a signed 32-bit integer.
+- Parameters, the gradients Adam sees, optimizer state, and checkpoints are dense float32, little-endian on the host. Retained activations are bfloat16 unless `Context::set_activation_dtype(Float32)` selects float32. `to_host()` widens bfloat16 to float.
+- Rank-2 shape is `(N, F)`, row-major. Rank-3 shape is `(N, T, F)`. Rank-4 shape is `(N, C, H, W)`, NCHW.
+- Rank is 1, 2, 3, or 4. Every dimension is at least 1. The element count must fit in a signed 32-bit integer.
 - Linear algebra uses `cublasGemmEx` with `CUDA_R_32F`, `CUBLAS_COMPUTE_32F_PEDANTIC`, and `CUBLAS_GEMM_DEFAULT`. The handle math mode is `CUBLAS_PEDANTIC_MATH`.
 - Convolutions use `CUDNN_CROSS_CORRELATION`, dilation 1, groups 1, and `CUDNN_FMA_MATH`.
 - Convolution algorithms are fixed: forward `CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM`, backward-filter `CUDNN_CONVOLUTION_BWD_FILTER_ALGO_1`, backward-data `CUDNN_CONVOLUTION_BWD_DATA_ALGO_1`. There is no algorithm search and no fallback. `CUDNN_STATUS_DEPRECATED` is a hard error.
@@ -857,6 +857,6 @@ At the start of the ResNet's last epoch the test zeros every `running_mean`, fil
 
 ## Scope
 
-The library is a fixed set of layers with manual backward passes, six builders, one loss, SGD and AdamW, and checkpoint versions 1 and 2. A transformer whose projection bias differs from `bias` is version 7, or version 8 with an optimizer block. `Network` checkpoints are version 1 for SGD or no optimizer and version 2 for AdamW. A `Transformer` checkpoint is version 1 without an optimizer and version 2 with SGD kind 1. MLP hidden activations are ReLU, GELU, or SwiGLU. A caller changes depth by changing the length of a width or stage vector, and width by changing the integers in that config.
+The library is a fixed set of layers with manual backward passes, six builders, one loss, SGD and AdamW, and checkpoint versions 1 through 8. `Network` checkpoints are version 1 for SGD or no optimizer and version 2 for AdamW. A classic `Transformer` checkpoint is version 1 without an optimizer and version 2 with one. A Qwen-style block is version 3 or 4. A bidirectional block or a segment table is version 5 or 6. A projection-bias block is version 7 or 8. MLP hidden activations are ReLU, GELU, or SwiGLU. A caller changes depth by changing the length of a width or stage vector, and width by changing the integers in that config.
 
-It is built for one process, one GPU, and one stream per context. Networks are MLPs, conv stacks, basic-block ResNets, ConvResNet models that can include a conv trunk, residual stages, or both, Elman RNNs, and a decoder-only transformer trunk of blocks, a final norm, and `lm_head`. That trunk reads a float tensor `(N, T, d_model)`. Conv, ResNet, and ConvResNet builders use ReLU. The training set exercised by the suite is MNIST.
+It is built for one process, one GPU, and one stream per context. Networks are MLPs, conv stacks, basic-block ResNets, ConvResNet models that can include a conv trunk, residual stages, or both, Elman RNNs, and a transformer trunk of blocks, a final norm, and `lm_head`. The trunk is causal unless the config sets bidirectional attention. That trunk reads a float tensor `(N, T, d_model)`. Conv, ResNet, and ConvResNet builders use ReLU. The training set exercised by the suite is MNIST.
